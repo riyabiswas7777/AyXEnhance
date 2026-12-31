@@ -3,9 +3,12 @@ package ayx.enhance
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.ColorMatrix
-import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.RadialGradient
+import android.graphics.RectF
+import android.graphics.Shader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.max
@@ -13,21 +16,16 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 data class EnhanceSettings(
-    val sharpness: Float = 0.65f,   // 0..1
-    val contrast: Float = 0.18f,    // 0..1
-    val saturation: Float = 0.16f,  // 0..1
-    val brightness: Float = 0.04f,  // 0..1
     val upscale2x: Boolean = true,
+    val backgroundBlur: Boolean = true,
+    val blurStrength: Float = 0.6f, // 0..1
 )
 
 /**
- * On-device enhancer. No photo ever leaves the phone.
- *
- * Pipeline: Real-ESRGAN-General-x4v3 AI super-resolution on-device
- * ([RealEsrganEngine], target capped at 4096px long side) -> colour grade
- * (contrast/saturation/brightness via ColorMatrix) -> mild unsharp detail.
- * If the AI model fails for any reason, falls back to plain 2x scale +
- * colour grade so Enhance always produces a result.
+ * Sab default auto-adjust model se hota hai, user ko kuch set nahi karna:
+ * photo type/face auto-detect -> Real-ESRGAN AI upscale -> HD face restore
+ * (model pack download ho to GFPGAN/CodeFormer) -> background bokeh blur
+ * (subject sharp) -> halki detail sharpen. Photo phone se bahar nahi jati.
  */
 object EnhanceEngine {
 
@@ -37,18 +35,34 @@ object EnhanceEngine {
         settings: EnhanceSettings,
         onProgress: (Int) -> Unit = {},
     ): Bitmap = withContext(Dispatchers.Default) {
+        val detected = PhotoDetect.detect(source)
         val longSide = max(source.width, source.height)
         val factor = min(if (settings.upscale2x) 2f else 1f, 4096f / longSide)
         val targetW = max(1, (source.width * factor).roundToInt())
         val targetH = max(1, (source.height * factor).roundToInt())
 
         val ai = RealEsrganEngine.upscale(context, source, targetW, targetH, onProgress)
-        val base = ai ?: upscale(source, settings.upscale2x)
-        val graded = colourGrade(base, settings)
-        if (base !== source && base !== graded) base.recycle()
-        // AI output already has detail; sharpen only mildly on top of it.
-        val sharp = sharpen(graded, if (ai != null) settings.sharpness * 0.35f else settings.sharpness)
-        if (sharp !== graded) graded.recycle()
+        var result = ai ?: upscale(source, settings.upscale2x)
+
+        // HD face restore, sirf jab model pack download ho.
+        if (detected.faceCount > 0 && ModelPack.isDownloaded(context)) {
+            val restored = FaceRestoreEngine.restore(context, result, detected)
+            if (restored != null) {
+                if (result !== source) result.recycle()
+                result = restored
+            }
+        }
+
+        if (settings.backgroundBlur && settings.blurStrength > 0.02f) {
+            val blurred = backgroundBlur(result, detected, settings.blurStrength)
+            if (blurred !== result) {
+                if (result !== source) result.recycle()
+                result = blurred
+            }
+        }
+
+        val sharp = sharpen(result, 0.22f)
+        if (sharp !== result && result !== source) result.recycle()
         sharp
     }
 
@@ -62,29 +76,49 @@ object EnhanceEngine {
         return Bitmap.createScaledBitmap(source, w, h, true)
     }
 
-    private fun colourGrade(source: Bitmap, s: EnhanceSettings): Bitmap {
-        val out = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
-        val contrast = 1f + s.contrast * 0.9f
-        val translate = (-0.5f * contrast + 0.5f + s.brightness * 0.35f) * 255f
-        val matrix = ColorMatrix(
-            floatArrayOf(
-                contrast, 0f, 0f, 0f, translate,
-                0f, contrast, 0f, 0f, translate,
-                0f, 0f, contrast, 0f, translate,
-                0f, 0f, 0f, 1f, 0f,
+    /**
+     * Portrait bokeh: poori photo blur, subject (face ke aas-paas ka hissa,
+     * face na mile to center) sharp, feather mask se blend.
+     */
+    private fun backgroundBlur(
+        source: Bitmap, detected: PhotoDetect.Result, strength: Float,
+    ): Bitmap {
+        val w = source.width
+        val h = source.height
+        // Downscale-upscale blur, strength se radius control.
+        val scale = (1f - strength * 0.92f).coerceIn(0.04f, 0.5f)
+        val smallW = max(8, (w * scale).roundToInt())
+        val smallH = max(8, (h * scale).roundToInt())
+        var blurred = Bitmap.createScaledBitmap(source, smallW, smallH, true)
+        // Do pass aur smooth bokeh ke liye.
+        blurred = Bitmap.createScaledBitmap(blurred, max(8, smallW / 2), max(8, smallH / 2), true)
+        blurred = Bitmap.createScaledBitmap(blurred, w, h, true)
+
+        val cx = (detected.faceCenter?.x ?: 0.5f) * w
+        val cy = (detected.faceCenter?.y ?: 0.42f) * h
+        val radius = if (detected.faceCount > 0) {
+            max(detected.faceRadius * w * 4.2f, min(w, h) * 0.42f)
+        } else min(w, h) * 0.55f
+
+        val out = blurred.copy(Bitmap.Config.ARGB_8888, true)
+        val canvas = Canvas(out)
+        val layer = canvas.saveLayer(RectF(0f, 0f, w.toFloat(), h.toFloat()), null)
+        canvas.drawBitmap(source, 0f, 0f, null)
+        val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = RadialGradient(
+                cx, cy, radius,
+                intArrayOf(0xFFFFFFFF.toInt(), 0xFFFFFFFF.toInt(), 0x00FFFFFF),
+                floatArrayOf(0f, 0.62f, 1f), Shader.TileMode.CLAMP,
             )
-        )
-        matrix.postConcat(ColorMatrix().apply { setSaturation(1f + s.saturation * 1.1f) })
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-            colorFilter = ColorMatrixColorFilter(matrix)
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
         }
-        Canvas(out).drawBitmap(source, 0f, 0f, paint)
+        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), maskPaint)
+        canvas.restoreToCount(layer)
         return out
     }
 
-    /** 3x3 unsharp convolution. Amount 0 returns the input untouched. */
+    /** 3x3 unsharp convolution. */
     private fun sharpen(source: Bitmap, amount: Float): Bitmap {
-        if (amount <= 0.01f) return source
         val w = source.width
         val h = source.height
         if (w < 3 || h < 3) return source
@@ -102,11 +136,9 @@ object EnhanceEngine {
                 val down = src[i + w]
                 val left = src[i - 1]
                 val right = src[i + 1]
-                var r = 0; var g = 0; var b = 0
-                // unrolled per-channel convolution
-                r = ((c shr 16 and 0xFF) * center - k * ((up shr 16 and 0xFF) + (down shr 16 and 0xFF) + (left shr 16 and 0xFF) + (right shr 16 and 0xFF))).roundToInt()
-                g = ((c shr 8 and 0xFF) * center - k * ((up shr 8 and 0xFF) + (down shr 8 and 0xFF) + (left shr 8 and 0xFF) + (right shr 8 and 0xFF))).roundToInt()
-                b = ((c and 0xFF) * center - k * ((up and 0xFF) + (down and 0xFF) + (left and 0xFF) + (right and 0xFF))).roundToInt()
+                val r = ((c shr 16 and 0xFF) * center - k * ((up shr 16 and 0xFF) + (down shr 16 and 0xFF) + (left shr 16 and 0xFF) + (right shr 16 and 0xFF))).roundToInt()
+                val g = ((c shr 8 and 0xFF) * center - k * ((up shr 8 and 0xFF) + (down shr 8 and 0xFF) + (left shr 8 and 0xFF) + (right shr 8 and 0xFF))).roundToInt()
+                val b = ((c and 0xFF) * center - k * ((up and 0xFF) + (down and 0xFF) + (left and 0xFF) + (right and 0xFF))).roundToInt()
                 dst[i] = (c and 0xFF000000.toInt()) or
                     (r.coerceIn(0, 255) shl 16) or
                     (g.coerceIn(0, 255) shl 8) or

@@ -174,6 +174,8 @@ private fun EnhanceScreen(sharedUri: Uri?) {
     var compare by remember { mutableFloatStateOf(0.5f) }
     var remainingMs by remember { mutableLongStateOf(AdUnlock.remainingMs(context)) }
     var adCountdown by remember { mutableStateOf<Int?>(null) }
+    var modelDownloaded by remember { mutableStateOf(ModelPack.isDownloaded(context)) }
+    var modelProgress by remember { mutableStateOf<Int?>(null) }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -380,22 +382,14 @@ private fun EnhanceScreen(sharedUri: Uri?) {
                 }
             }
 
-            // Controls card
+            // Controls card: sab default auto, sirf blur on/off + strength
             AyxCard(Modifier.fillMaxWidth()) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("Enhance settings", color = OnBg, fontWeight = FontWeight.Bold)
-                    SettingSlider("Sharpness", settings.sharpness) {
-                        settings = settings.copy(sharpness = it)
-                    }
-                    SettingSlider("Contrast", settings.contrast) {
-                        settings = settings.copy(contrast = it)
-                    }
-                    SettingSlider("Colour", settings.saturation) {
-                        settings = settings.copy(saturation = it)
-                    }
-                    SettingSlider("Brightness", settings.brightness) {
-                        settings = settings.copy(brightness = it)
-                    }
+                    Text(
+                        "Sab kuch model khud default adjust karega — face, detail, clarity auto.",
+                        color = Muted, fontSize = 12.sp,
+                    )
                     Row(
                         Modifier.fillMaxWidth().padding(top = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -413,6 +407,89 @@ private fun EnhanceScreen(sharedUri: Uri?) {
                                 uncheckedTrackColor = Color(0xFF1F2227),
                             ),
                         )
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Background blur", color = OnBg, fontWeight = FontWeight.SemiBold)
+                            Text("Portrait bokeh — subject sharp, peeche blur", color = Muted, fontSize = 12.sp)
+                        }
+                        Switch(
+                            checked = settings.backgroundBlur,
+                            onCheckedChange = { settings = settings.copy(backgroundBlur = it) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color(0xFF0B0E11),
+                                checkedTrackColor = Accent,
+                                uncheckedTrackColor = Color(0xFF1F2227),
+                            ),
+                        )
+                    }
+                    if (settings.backgroundBlur) {
+                        SettingSlider("Blur", settings.blurStrength) {
+                            settings = settings.copy(blurStrength = it)
+                        }
+                    }
+                }
+            }
+
+            // HD model pack card (first-run download)
+            AyxCard(Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("HD Face Model Pack", color = OnBg, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (modelDownloaded)
+                            "Download ho gaya — face restore GFPGAN + CodeFormer se hoga."
+                        else
+                            "GFPGAN + CodeFormer, total ${ModelPack.totalMb} MB. Ek baar download, fir bina internet face HD restore. Wi-Fi par download karo.",
+                        color = Muted, fontSize = 12.sp,
+                    )
+                    if (modelProgress != null) {
+                        CircularProgressIndicator(
+                            progress = { (modelProgress ?: 0) / 100f },
+                            color = Accent, modifier = Modifier.size(28.dp),
+                        )
+                        Text("Downloading… ${modelProgress}%", color = Accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    } else if (!modelDownloaded) {
+                        Button(
+                            onClick = {
+                                modelProgress = 0
+                                scope.launch {
+                                    val error = ModelPack.download(context) { modelProgress = it }
+                                    modelProgress = null
+                                    modelDownloaded = ModelPack.isDownloaded(context)
+                                    Toast.makeText(
+                                        context,
+                                        error ?: "HD model pack ready hai",
+                                        Toast.LENGTH_LONG,
+                                    ).show()
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().height(46.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Accent, contentColor = Color(0xFF0B0E11),
+                            ),
+                        ) {
+                            Icon(Icons.Filled.Download, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Download ${ModelPack.totalMb} MB", fontWeight = FontWeight.Bold)
+                        }
+                    } else {
+                        Button(
+                            onClick = {
+                                ModelPack.delete(context)
+                                modelDownloaded = false
+                            },
+                            modifier = Modifier.fillMaxWidth().height(46.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF171A20), contentColor = OnBg,
+                            ),
+                        ) {
+                            Text("Model pack delete karo", fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
             }
