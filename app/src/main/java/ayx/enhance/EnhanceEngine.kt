@@ -1,5 +1,6 @@
 package ayx.enhance
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.ColorMatrix
@@ -22,28 +23,34 @@ data class EnhanceSettings(
 /**
  * On-device enhancer. No photo ever leaves the phone.
  *
- * Pipeline: optional 2x upscale (capped at 4096px on the long side so old
- * phones do not OOM) -> colour grade (contrast/saturation/brightness via
- * ColorMatrix) -> unsharp-mask style convolution for detail.
- *
- * Free Hugging Face hook: if a hosted model is added later, send the bitmap
- * from [enhanceRemote] and fall back to [enhance] on any failure. The UI
- * only depends on this object, so swapping the engine touches nothing else.
+ * Pipeline: Real-ESRGAN-General-x4v3 AI super-resolution on-device
+ * ([RealEsrganEngine], target capped at 4096px long side) -> colour grade
+ * (contrast/saturation/brightness via ColorMatrix) -> mild unsharp detail.
+ * If the AI model fails for any reason, falls back to plain 2x scale +
+ * colour grade so Enhance always produces a result.
  */
 object EnhanceEngine {
 
-    /** TODO(hf-model): POST bitmap to a free HF Inference endpoint, decode result. */
-    suspend fun enhanceRemote(source: Bitmap, settings: EnhanceSettings): Bitmap? = null
+    suspend fun enhance(
+        context: Context,
+        source: Bitmap,
+        settings: EnhanceSettings,
+        onProgress: (Int) -> Unit = {},
+    ): Bitmap = withContext(Dispatchers.Default) {
+        val longSide = max(source.width, source.height)
+        val factor = min(if (settings.upscale2x) 2f else 1f, 4096f / longSide)
+        val targetW = max(1, (source.width * factor).roundToInt())
+        val targetH = max(1, (source.height * factor).roundToInt())
 
-    suspend fun enhance(source: Bitmap, settings: EnhanceSettings): Bitmap =
-        withContext(Dispatchers.Default) {
-            val scaled = upscale(source, settings.upscale2x)
-            val graded = colourGrade(scaled, settings)
-            if (scaled !== source && scaled !== graded) scaled.recycle()
-            val sharp = sharpen(graded, settings.sharpness)
-            if (sharp !== graded) graded.recycle()
-            sharp
-        }
+        val ai = RealEsrganEngine.upscale(context, source, targetW, targetH, onProgress)
+        val base = ai ?: upscale(source, settings.upscale2x)
+        val graded = colourGrade(base, settings)
+        if (base !== source && base !== graded) base.recycle()
+        // AI output already has detail; sharpen only mildly on top of it.
+        val sharp = sharpen(graded, if (ai != null) settings.sharpness * 0.35f else settings.sharpness)
+        if (sharp !== graded) graded.recycle()
+        sharp
+    }
 
     private fun upscale(source: Bitmap, enabled: Boolean): Bitmap {
         if (!enabled) return source

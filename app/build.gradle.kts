@@ -11,8 +11,8 @@ android {
         applicationId = "ayx.enhance"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
     }
 
     val hasKeystore = System.getenv("KEYSTORE_FILE") != null
@@ -54,6 +54,10 @@ android {
     packaging {
         resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" }
     }
+    androidResources {
+        // TFLite model must stay uncompressed for memory-mapping.
+        noCompress += "tflite"
+    }
 }
 
 dependencies {
@@ -66,4 +70,5 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("com.google.android.material:material:1.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    implementation("org.tensorflow:tensorflow-lite:2.16.1")
 }

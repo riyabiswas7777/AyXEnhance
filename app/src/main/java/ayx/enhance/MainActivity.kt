@@ -169,6 +169,7 @@ private fun EnhanceScreen(sharedUri: Uri?) {
     var original by remember { mutableStateOf<Bitmap?>(null) }
     var enhanced by remember { mutableStateOf<Bitmap?>(null) }
     var processing by remember { mutableStateOf(false) }
+    var aiProgress by remember { mutableStateOf(0) }
     var settings by remember { mutableStateOf(EnhanceSettings()) }
     var compare by remember { mutableFloatStateOf(0.5f) }
     var remainingMs by remember { mutableLongStateOf(AdUnlock.remainingMs(context)) }
@@ -205,9 +206,9 @@ private fun EnhanceScreen(sharedUri: Uri?) {
         val src = original ?: return
         if (AdUnlock.isLocked(context)) return
         processing = true
+        aiProgress = 0
         scope.launch {
-            enhanced = EnhanceEngine.enhanceRemote(src, settings)
-                ?: EnhanceEngine.enhance(src, settings)
+            enhanced = EnhanceEngine.enhance(context, src, settings) { aiProgress = it }
             processing = false
             compare = 0.5f
         }
@@ -324,7 +325,7 @@ private fun EnhanceScreen(sharedUri: Uri?) {
                             if (processing) {
                                 CircularProgressIndicator(Modifier.size(18.dp), color = Color(0xFF0B0E11), strokeWidth = 2.dp)
                                 Spacer(Modifier.width(8.dp))
-                                Text("Enhancing…", fontWeight = FontWeight.Bold)
+                                Text("AI Enhancing… $aiProgress%", fontWeight = FontWeight.Bold)
                             } else {
                                 Icon(Icons.Filled.AutoAwesome, null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -400,8 +401,8 @@ private fun EnhanceScreen(sharedUri: Uri?) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text("HD Upscale 2x", color = OnBg, fontWeight = FontWeight.SemiBold)
-                            Text("Photo size double, detail zyada", color = Muted, fontSize = 12.sp)
+                            Text("AI Upscale 2x (Real-ESRGAN)", color = OnBg, fontWeight = FontWeight.SemiBold)
+                            Text("Real AI model se detail wapas, size double", color = Muted, fontSize = 12.sp)
                         }
                         Switch(
                             checked = settings.upscale2x,
@@ -417,7 +418,7 @@ private fun EnhanceScreen(sharedUri: Uri?) {
             }
 
             Text(
-                "Photo phone par hi enhance hoti hai, kahin upload nahi hoti.",
+                "Real-ESRGAN AI model phone par hi chalta hai, photo kahin upload nahi hoti.",
                 color = Muted, fontSize = 12.sp,
                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
             )
