@@ -88,6 +88,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
@@ -101,7 +102,8 @@ import java.io.FileOutputStream
 private val Bg = Color(0xFF000000)
 private val Card = Color(0xFF14171D)
 private val CardBorder = Color.White.copy(alpha = 0.08f)
-private val Accent = Color(0xFF25D366)
+private var Accent by mutableStateOf(Color(0xFF25D366))
+private var CardCorner by mutableStateOf(28.dp)
 private val OnBg = Color(0xFFF4F6FA)
 private val Muted = Color(0xFFA5ABB8)
 
@@ -134,15 +136,65 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+// AyXlate bento card style: monochrome tonal cards, press scale + corner morph.
 @Composable
-private fun AyxCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+private fun AyxCard(
+    modifier: Modifier = Modifier,
+    tone: Int = -1,
+    content: @Composable () -> Unit,
+) {
+    val (container, _) = when (tone % 3) {
+        1 -> Color(0xFF6B6D72) to Color.White
+        2 -> Color(0xFFDADCDF) to Color(0xFF141517)
+        0 -> Color(0xFF3E4044) to Color(0xFFF3F4F6)
+        else -> Card to OnBg
+    }
     Box(
         modifier
-            .clip(RoundedCornerShape(22.dp))
-            .background(Card)
-            .border(1.dp, CardBorder, RoundedCornerShape(22.dp))
+            .clip(RoundedCornerShape(CardCorner))
+            .background(container)
+            .border(1.dp, CardBorder, RoundedCornerShape(CardCorner))
             .padding(16.dp)
     ) { content() }
+}
+
+@Composable
+private fun BentoToggle(
+    title: String,
+    sub: String,
+    tone: Int,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val content = when (tone % 3) {
+        2 -> Color(0xFF141517)
+        else -> Color(0xFFF3F4F6)
+    }
+    PressScale(onClick = { onChange(!checked) }) {
+        AyxCard(modifier.fillMaxWidth(), tone = tone) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, color = content, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = checked,
+                        onCheckedChange = onChange,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color(0xFF0B0E11),
+                            checkedTrackColor = Accent,
+                            uncheckedTrackColor = Color(0xFF1F2227),
+                        ),
+                    )
+                }
+                Text(sub, color = content.copy(alpha = 0.78f), fontSize = 12.sp)
+                Text(
+                    if (checked) "ON" else "OFF",
+                    color = if (checked) Accent else content.copy(alpha = 0.6f),
+                    fontWeight = FontWeight.Bold, fontSize = 13.sp,
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -175,6 +227,20 @@ private fun EnhanceScreen(sharedUri: Uri?) {
     var remainingMs by remember { mutableLongStateOf(AdUnlock.remainingMs(context)) }
     var adCountdown by remember { mutableStateOf<Int?>(null) }
     var modelDownloaded by remember { mutableStateOf(ModelPack.isDownloaded(context)) }
+    var backend by remember { mutableStateOf(BackendConfig.cached(context)) }
+    LaunchedEffect(Unit) {
+        val cfg = BackendConfig.fetch(context)
+        backend = cfg
+        Accent = try {
+            Color(android.graphics.Color.parseColor(cfg.accentColor))
+        } catch (e: Exception) { Color(0xFF25D366) }
+        CardCorner = cfg.cardCornerDp.dp
+        settings = settings.copy(
+            upscale2x = cfg.upscaleDefault,
+            backgroundBlur = cfg.backgroundBlurDefault,
+            blurStrength = cfg.blurStrength / 100f,
+        )
+    }
     var modelProgress by remember { mutableStateOf<Int?>(null) }
 
     LaunchedEffect(Unit) {
@@ -251,6 +317,12 @@ private fun EnhanceScreen(sharedUri: Uri?) {
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
+                }
+            }
+
+            if (backend.bannerText.isNotBlank()) {
+                AyxCard(Modifier.fillMaxWidth(), tone = 2) {
+                    Text(backend.bannerText, color = Color(0xFF141517), fontWeight = FontWeight.SemiBold)
                 }
             }
 
@@ -382,51 +454,25 @@ private fun EnhanceScreen(sharedUri: Uri?) {
                 }
             }
 
-            // Controls card: sab default auto, sirf blur on/off + strength
-            AyxCard(Modifier.fillMaxWidth()) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Enhance settings", color = OnBg, fontWeight = FontWeight.Bold)
-                    Text(
-                        "Sab kuch model khud default adjust karega — face, detail, clarity auto.",
-                        color = Muted, fontSize = 12.sp,
-                    )
-                    Row(
-                        Modifier.fillMaxWidth().padding(top = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("AI Upscale 2x (Real-ESRGAN)", color = OnBg, fontWeight = FontWeight.SemiBold)
-                            Text("Real AI model se detail wapas, size double", color = Muted, fontSize = 12.sp)
-                        }
-                        Switch(
-                            checked = settings.upscale2x,
-                            onCheckedChange = { settings = settings.copy(upscale2x = it) },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color(0xFF0B0E11),
-                                checkedTrackColor = Accent,
-                                uncheckedTrackColor = Color(0xFF1F2227),
-                            ),
-                        )
-                    }
-                    Row(
-                        Modifier.fillMaxWidth().padding(top = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Background blur", color = OnBg, fontWeight = FontWeight.SemiBold)
-                            Text("Portrait bokeh — subject sharp, peeche blur", color = Muted, fontSize = 12.sp)
-                        }
-                        Switch(
-                            checked = settings.backgroundBlur,
-                            onCheckedChange = { settings = settings.copy(backgroundBlur = it) },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color(0xFF0B0E11),
-                                checkedTrackColor = Accent,
-                                uncheckedTrackColor = Color(0xFF1F2227),
-                            ),
-                        )
-                    }
-                    if (settings.backgroundBlur) {
+            // Controls: AyXlate bento cards, sab default backend se
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                BentoToggle(
+                    "AI Upscale 2x", "Real-ESRGAN model, size double",
+                    tone = 0, checked = settings.upscale2x,
+                    onChange = { settings = settings.copy(upscale2x = it) },
+                    modifier = Modifier.weight(1f),
+                )
+                BentoToggle(
+                    "Background blur", "Portrait bokeh, subject sharp",
+                    tone = 1, checked = settings.backgroundBlur,
+                    onChange = { settings = settings.copy(backgroundBlur = it) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if (settings.backgroundBlur) {
+                AyxCard(Modifier.fillMaxWidth(), tone = 0) {
+                    Column {
+                        Text("Blur strength", color = OnBg, fontWeight = FontWeight.Bold)
                         SettingSlider("Blur", settings.blurStrength) {
                             settings = settings.copy(blurStrength = it)
                         }
@@ -434,8 +480,8 @@ private fun EnhanceScreen(sharedUri: Uri?) {
                 }
             }
 
-            // HD model pack card (first-run download)
-            AyxCard(Modifier.fillMaxWidth()) {
+            // HD model pack card (first-run download, backend se on/off)
+            if (backend.modelPackEnabled) AyxCard(Modifier.fillMaxWidth(), tone = 0) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("HD Face Model Pack", color = OnBg, fontWeight = FontWeight.Bold)
                     Text(
@@ -504,7 +550,7 @@ private fun EnhanceScreen(sharedUri: Uri?) {
 
         // Ads lock overlay
         AnimatedVisibility(
-            visible = remainingMs <= 0L,
+            visible = remainingMs <= 0L || backend.forceLock,
             enter = fadeIn() + scaleIn(initialScale = 0.96f),
             exit = fadeOut(),
         ) {
@@ -526,7 +572,7 @@ private fun EnhanceScreen(sharedUri: Uri?) {
                         ) {
                             Icon(Icons.Filled.Lock, null, tint = Accent, modifier = Modifier.size(30.dp))
                         }
-                        Text("Free time khatam", color = OnBg, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        Text(if (backend.forceLock) "App band hai" else "Free time khatam", color = OnBg, fontWeight = FontWeight.Bold, fontSize = 18.sp)
                         Text(
                             "1 ad dekho, 2 ghante aur free enhance karo.",
                             color = Muted, fontSize = 14.sp,
